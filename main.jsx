@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom/client';
-import { Crown, Star, Gift, Send, Lock, BookOpen, Save, PartyPopper, Flame, Download, KeyRound, AlertTriangle, Trash2, UserCheck, Tag, Edit3, Tv, ArrowLeft, Camera } from 'lucide-react';
+import { Crown, Star, Gift, Send, Lock, BookOpen, Save, PartyPopper, Flame, Download, KeyRound, AlertTriangle, Trash2, UserCheck, Tv, ArrowLeft, Camera } from 'lucide-react';
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, query, where, deleteDoc, getDocs } from 'firebase/firestore';
+import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, query, where, deleteDoc, getDocs, runTransaction } from 'firebase/firestore';
 
 // --- TUS CLAVES DE FIREBASE ---
 const firebaseConfig = {
@@ -28,37 +28,39 @@ const VOTES_COLLECTION = `rosconada_${EDITION}_votes`;
 
 // --- CONFIGURACIÓN DE USUARIOS Y CONTRASEÑAS ---
 // Un PIN por pareja: al entrar se elige quién eres, así que cada pareja necesita un PIN distinto.
-// admin: true -> ve el botón "Panel" y entra a los resultados sin la clave de admin
+// admin: true -> ve los botones "Fotos" y "Resultados" y entra a los resultados sin la clave de admin
 const AUTHORIZED_USERS = [
-  { name: "Kike", pin: "6432" },
   { name: "Alba", pin: "6432" },
-  { name: "Maroto", pin: "0001" },
+  { name: "Kike", pin: "6432" },
   { name: "Claudia", pin: "0001" },
-  { name: "Juanma", pin: "9876" },
+  { name: "Maroto", pin: "0001" },
   { name: "Maria", pin: "9876" },
-  { name: "Porti", pin: "5678" },
+  { name: "Juanma", pin: "9876" },
   { name: "Angeles", pin: "5678" },
-  { name: "Diego", pin: "2881" },
+  { name: "Porti", pin: "5678" },
   { name: "Monica", pin: "2881" },
-  { name: "Domin", pin: "9464" },
+  { name: "Diego", pin: "2881" },
   { name: "Irene", pin: "9464" },
-  { name: "Rafa", pin: "1234" },
+  { name: "Domin", pin: "9464" },
   { name: "Sami", pin: "1234" },
-  { name: "Borao", pin: "2244" },
+  { name: "Rafa", pin: "1234" },
   { name: "Ines", pin: "2244" },
-  { name: "Blasco", pin: "9318" },
+  { name: "Borao", pin: "2244" },
   { name: "Paula", pin: "9318" },
-  { name: "Civi", pin: "8005" },
+  { name: "Blasco", pin: "9318" },
   { name: "Paloma", pin: "8005" },
+  { name: "Civi", pin: "8005" },
   { name: "LauraC", pin: "1488" },
   { name: "Edu", pin: "1488", admin: true },
   { name: "MC", pin: "1898" },
   { name: "Gonzalo", pin: "1898" },
+  { name: "Bea", pin: "1412" },
+  { name: "Pablo", pin: "1412" },
   { name: "Guille", pin: "5516" }
 ];
 
 // NUMERO DE ROSCONES (uno por pareja + el de Guille)
-const TOTAL_ROSCONES = 13;
+const TOTAL_ROSCONES = 14;
 
 // ESCALA DE PUNTUACIÓN (no cambiar con votos ya guardados: cambiarían de significado)
 const RATING_OPTIONS = [
@@ -147,6 +149,39 @@ const remember = {
   clear: () => { try { localStorage.removeItem(REMEMBER_KEY); } catch { /* nada que borrar */ } }
 };
 
+// Recuerda quién ha visto ya las instrucciones en este dispositivo
+const introKey = (name) => `rosconada_${EDITION}_instructions_${name}`;
+const introSeen = {
+  get: (name) => { try { return Boolean(localStorage.getItem(introKey(name))); } catch { return false; } },
+  set: (name) => { try { localStorage.setItem(introKey(name), '1'); } catch { /* sin almacenamiento: volverán a salir */ } }
+};
+
+// --- EN VIVO (gráfico anónimo) ---
+// Todos ven la misma "foto" de la votación, sin números de roscón. Para que nadie pueda votar y desvotar
+// mirando qué barra se mueve, solo se renueva pasados unos minutos y si han cambiado varias personas.
+const LIVE_EVERY_MS = 5 * 60 * 1000;
+const LIVE_MIN_CHANGES = 3;  // personas distintas con cambios desde la última foto
+const LIVE_MIN_VOTERS = 5;   // votantes para publicar la primera
+const LIVE_MIN_VOTES = 3;    // votos para que un roscón tenga barra
+const liveDoc = () => doc(db, VOTES_COLLECTION, 'EN_VIVO');
+
+// Devuelve la nueva foto, o null si todavía no toca
+const nextLive = (votes, current, now) => {
+  const active = votes.filter(v => (v.scores || []).some(s => s.rating));
+  if (!current) {
+    if (active.length < LIVE_MIN_VOTERS) return null;
+  } else {
+    const changed = active.filter(v => current.seen?.[v.participant] !== v.lastUpdated).length;
+    if (now - current.updatedAt < LIVE_EVERY_MS || changed < LIVE_MIN_CHANGES) return null;
+  }
+  return {
+    updatedAt: now,
+    voters: active.length,
+    bars: rankRoscones(active).filter(r => r.count >= LIVE_MIN_VOTES).map(r => Math.round(r.average * 10) / 10),
+    seen: Object.fromEntries(active.map(v => [v.participant, v.lastUpdated || '']))
+  };
+};
+
 const formatAverage = (average) => average === null ? '—' : average.toFixed(2).replace('.', ',');
 
 const App = () => {
@@ -164,14 +199,13 @@ const App = () => {
   // Estado Admin
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminError, setAdminError] = useState(false);
-  // Nuevo: Nombres de los roscones (Solo Admin)
-  const [rosconNames, setRosconNames] = useState(Array(TOTAL_ROSCONES).fill(''));
-  const [showNameEditor, setShowNameEditor] = useState(false);
-  const [namesLoaded, setNamesLoaded] = useState(false);
   // Fotos de los roscones: { índice: imagen }
   const [photos, setPhotos] = useState({});
   const [uploadingPhoto, setUploadingPhoto] = useState(null);
   const [zoomedPhoto, setZoomedPhoto] = useState(null);
+  const [photosVisible, setPhotosVisible] = useState(false); // ¿las ven los invitados al votar?
+  const [showIntro, setShowIntro] = useState(false);
+  const [live, setLive] = useState(null); // última foto publicada para "En vivo"
   // Modo tele: foto fija de los resultados y cuántos puestos se han descubierto
   const [tvShow, setTvShow] = useState(null);
   const [tvStep, setTvStep] = useState(0);
@@ -197,23 +231,52 @@ const App = () => {
     onAuthStateChanged(auth, setUser);
   }, []);
 
-  // Cargar nombres de roscones al entrar en resultados (ya con sesión iniciada)
+  // Si los invitados ven o no las fotos lo decide el admin desde el panel
+  const isInside = Boolean(user) && mode !== 'login' && mode !== 'admin_auth';
   useEffect(() => {
-    if (mode !== 'results' || !user) return;
-    const fetchConfig = async () => {
+    if (!isInside) return;
+    return onSnapshot(doc(db, VOTES_COLLECTION, 'ADMIN_CONFIG'),
+        (docSnap) => setPhotosVisible(docSnap.exists() && docSnap.data().photosVisible === true),
+        (e) => console.error("Error cargando config:", e));
+  }, [isInside]);
+
+  // Fotos en directo: siempre para el admin, y al votar solo si están visibles
+  const needsPhotos = isInside && (mode === 'photos' || mode === 'results' || photosVisible);
+  // En vivo: todos leen la foto publicada
+  useEffect(() => {
+    if (!isInside || mode !== 'live') return;
+    return onSnapshot(liveDoc(), (docSnap) => setLive(docSnap.exists() ? docSnap.data() : null),
+        (e) => console.error("Error cargando en vivo:", e));
+  }, [isInside, mode]);
+
+  // ...y la publican solo los dispositivos del admin, mientras tengan la web abierta
+  const isPublisher = isInside && (mode === 'results' || mode === 'photos' || AUTHORIZED_USERS.some(u => u.name === participantName && u.admin));
+  useEffect(() => {
+    if (!isPublisher) return;
+    let votes = null;
+    let busy = false;
+    const publish = async () => {
+        if (!votes || busy) return;
+        busy = true;
         try {
-            const docSnap = await getDoc(doc(db, VOTES_COLLECTION, 'ADMIN_CONFIG'));
-            setRosconNames(fitToRoscones(docSnap.exists() ? docSnap.data().rosconNames : [], ''));
-            setNamesLoaded(true);
+            await runTransaction(db, async (tx) => {
+                const docSnap = await tx.get(liveDoc());
+                const next = nextLive(votes, docSnap.exists() ? docSnap.data() : null, Date.now());
+                if (next) tx.set(liveDoc(), next);
+            });
         } catch (e) {
-            console.error("Error cargando config admin:", e);
+            console.error("Error publicando en vivo:", e);
+        } finally {
+            busy = false;
         }
     };
-    fetchConfig();
-  }, [mode, user]);
+    const stop = onSnapshot(query(collection(db, VOTES_COLLECTION), where('participant', '>', '')),
+        (snapshot) => { const first = !votes; votes = snapshot.docs.map(d => d.data()); if (first) publish(); },
+        (e) => console.error("Error leyendo votos:", e));
+    const timer = setInterval(publish, 60 * 1000);
+    return () => { stop(); clearInterval(timer); };
+  }, [isPublisher]);
 
-  // Fotos en directo, tanto al votar como en resultados
-  const needsPhotos = Boolean(user) && (mode === 'voting' || mode === 'results');
   useEffect(() => {
     if (!needsPhotos) return;
     const q = query(collection(db, VOTES_COLLECTION), where('photoIndex', '>=', 0));
@@ -248,6 +311,7 @@ const App = () => {
     remember.set(person.name);
     setParticipantName(person.name);
     setMode('voting');
+    setShowIntro(!introSeen.get(person.name));
     setLoading(false);
     setCandidates([]);
     setUserPinInput('');
@@ -308,20 +372,6 @@ const App = () => {
     }
   };
 
-  // Guardar nombres de los roscones
-  const saveRosconNames = async () => {
-    try {
-        await setDoc(doc(db, VOTES_COLLECTION, 'ADMIN_CONFIG'), {
-            rosconNames: rosconNames
-        }, { merge: true });
-        alert("✅ Nombres de roscones actualizados");
-        setShowNameEditor(false);
-    } catch (e) {
-        console.error("Error guardando nombres:", e);
-        alert("Error al guardar nombres");
-    }
-  };
-
   const uploadPhoto = async (index, file) => {
     if (!file) return;
     setUploadingPhoto(index);
@@ -336,6 +386,15 @@ const App = () => {
     }
   };
 
+  const togglePhotosVisible = async (visible) => {
+    try {
+        await setDoc(doc(db, VOTES_COLLECTION, 'ADMIN_CONFIG'), { photosVisible: visible }, { merge: true });
+    } catch (e) {
+        console.error("Error cambiando la visibilidad de las fotos:", e);
+        alert("No se ha podido cambiar. Comprueba la conexión.");
+    }
+  };
+
   const removePhoto = async (index) => {
     if (!confirm(`¿Quitar la foto del Roscón ${index + 1}?`)) return;
     try {
@@ -344,12 +403,6 @@ const App = () => {
         console.error("Error quitando foto:", e);
         alert("No se ha podido quitar la foto.");
     }
-  };
-
-  const handleRosconNameChange = (index, value) => {
-      const newNames = [...rosconNames];
-      newNames[index] = value;
-      setRosconNames(newNames);
   };
 
   // --- GUARDADO DE DATOS DE VOTACIÓN ---
@@ -415,6 +468,7 @@ const App = () => {
   const logout = () => {
     flushVotes();
     setMode('login');
+    setShowIntro(false);
     setParticipantName('');
     backToPin();
   };
@@ -426,6 +480,18 @@ const App = () => {
   };
   const handleRating = (index, rating) => updateScore(index, { rating });
   const handleNotes = (index, notes) => updateScore(index, { notes });
+
+  const closeIntro = () => {
+    introSeen.set(participantName);
+    setShowIntro(false);
+  };
+
+  useEffect(() => {
+    if (!showIntro) return;
+    const onKey = (e) => { if (e.key === 'Escape') closeIntro(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showIntro]);
 
   const isAdminUser = AUTHORIZED_USERS.some(u => u.name === participantName && u.admin);
 
@@ -489,14 +555,14 @@ const App = () => {
   }, [tvShow]);
 
   const resetAllVotes = async () => {
-    if (!confirm("⚠️ ¡PELIGRO! ⚠️\n\n¿Estás seguro de que quieres BORRAR TODOS LOS VOTOS? (Los nombres y las fotos se conservan)\n\nEsta acción no se puede deshacer.")) return;
+    if (!confirm("⚠️ ¡PELIGRO! ⚠️\n\n¿Estás seguro de que quieres BORRAR TODOS LOS VOTOS? (Las fotos se conservan)\n\nEsta acción no se puede deshacer.")) return;
     if (!confirm("Confirmación final: se borrarán todos los votos.")) return;
 
     try {
         const querySnapshot = await getDocs(collection(db, VOTES_COLLECTION));
-        // Borrar solo los votos: los nombres y las fotos de los roscones se conservan
+        // Borrar solo los votos: las fotos se conservan
         const deletePromises = querySnapshot.docs
-            .filter(doc => doc.data().participant)
+            .filter(doc => doc.data().participant || doc.id === 'EN_VIVO')
             .map(doc => deleteDoc(doc.ref));
         await Promise.all(deletePromises);
         alert("🗑️ ¡Votos eliminados!");
@@ -511,8 +577,7 @@ const App = () => {
 
     let csvContent = "Participante,Mejor Atuendo,";
     for(let i=0; i<TOTAL_ROSCONES; i++) {
-        // Usar el nombre asignado si existe en la cabecera del CSV
-        const rName = rosconNames[i] ? `Roscón ${i+1} (${rosconNames[i]})` : `Roscón ${i+1}`;
+        const rName = `Roscón ${i+1}`;
         csvContent += `${rName} Puntos,${rName} Notas,`;
     }
     csvContent += "\n";
@@ -658,6 +723,110 @@ const App = () => {
     );
   }
 
+  // EN VIVO (TODOS): barras anónimas
+  if (mode === 'live') {
+    const bars = live?.bars || [];
+    return (
+      <div className="h-[100dvh] min-h-[420px] bg-gradient-to-b from-blue-900 to-black text-white font-sans flex flex-col px-4 md:px-10 py-[2.5vh]">
+        <div className="flex justify-between items-center gap-3">
+          <h1 className="font-serif font-bold text-yellow-400 text-[max(20px,4vh)] leading-tight">👑 En vivo</h1>
+          <button onClick={() => setMode('voting')} className="text-sm bg-white/10 hover:bg-white/20 px-3 py-2 rounded-lg border border-white/20 flex items-center gap-2"><ArrowLeft className="w-4 h-4" /> Volver a votar</button>
+        </div>
+        {bars.length === 0 ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-center">
+            <div className="text-7xl mb-4">🤫</div>
+            <p className="text-xl font-bold">Aún hay pocos votos</p>
+            <p className="text-blue-200 mt-2">El gráfico aparecerá cuando hayan votado unas cuantas personas.</p>
+          </div>
+        ) : (
+          <>
+            <p className="text-blue-200 text-[max(13px,2.2vh)] leading-tight mt-[0.5vh]">Así va la cosa... pero no decimos qué roscón es cada uno. 🤫</p>
+            <ol className="flex-1 min-h-0 flex flex-col justify-evenly py-[1.5vh]">
+              {bars.map((average, i) => (
+                <li key={i} className="flex items-center gap-3 text-[max(12px,2.4vh)] leading-none">
+                  <span className="w-9 md:w-14 text-right font-bold text-blue-200 shrink-0">{i + 1}.º</span>
+                  <span className="flex-1 h-[max(16px,3.8vh)] bg-white/10 rounded-full overflow-hidden">
+                    <span
+                      className={`h-full rounded-full flex items-center justify-end pr-3 font-bold transition-all duration-1000 ${i === 0 ? 'bg-yellow-400 text-black' : 'bg-blue-400 text-blue-950'}`}
+                      style={{ width: `${12 + 88 * (average - 1) / (MAX_RATING - 1)}%` }}
+                    >???</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+        <p className="text-center text-blue-200 text-[max(12px,2vh)] leading-snug">
+          {live && `Han votado ${live.voters} de ${AUTHORIZED_USERS.length} · Actualizado a las ${new Date(live.updatedAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}. `}
+          Se actualiza cada varios minutos y con votos de varias personas a la vez.
+        </p>
+      </div>
+    );
+  }
+
+  // FOTOS (ADMIN): aparte de los resultados, para poder tocarlas sin ver cómo va la votación
+  if (mode === 'photos') {
+    const photoCount = Object.keys(photos).filter(i => i < TOTAL_ROSCONES).length;
+    return (
+      <div className="min-h-screen bg-slate-900 p-4 font-sans text-white">
+        {photoZoom}
+        <div className="max-w-3xl mx-auto pb-10">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-6 bg-slate-800 p-4 rounded-xl border border-slate-700">
+            <h1 className="text-2xl font-bold text-blue-300 flex items-center gap-2"><Camera /> Fotos</h1>
+            <div className="flex flex-wrap gap-2">
+              {isAdminUser
+                ? <button onClick={() => setMode('voting')} className="text-sm bg-slate-700 px-3 py-2 rounded border border-slate-500 flex items-center gap-2"><ArrowLeft className="w-4 h-4" /> Mi votación</button>
+                : <button onClick={() => setMode('results')} className="text-sm bg-slate-700 px-3 py-2 rounded border border-slate-500 flex items-center gap-2"><ArrowLeft className="w-4 h-4" /> Resultados</button>}
+              <button onClick={logout} className="text-sm bg-slate-700 px-3 py-2 rounded border border-slate-500">Salir</button>
+            </div>
+          </div>
+
+          <p className="text-slate-300 mb-1">Haz una foto a cada roscón ya numerado. Se guarda al elegirla y sale en el modo tele.</p>
+          <p className="text-sm font-bold text-yellow-300 mb-4">{photoCount} de {TOTAL_ROSCONES} con foto</p>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+            {Array.from({ length: TOTAL_ROSCONES }, (_, i) => (
+              <div key={i} className="bg-slate-800 rounded-xl border border-slate-700 p-3">
+                <div className="flex justify-between items-center mb-2 h-6">
+                  <span className="font-bold">Roscón {i + 1}</span>
+                  {photos[i] && (
+                    <button type="button" onClick={() => removePhoto(i)} aria-label={`Quitar foto del Roscón ${i + 1}`} className="p-1 text-slate-400 hover:text-red-400">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                {photos[i] && <div className="mb-2 [&>button]:w-full">{photoButton(i, 'w-full h-28')}</div>}
+                <label className={`flex flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-500 bg-slate-700/50 hover:bg-slate-700 focus-within:border-blue-400 text-sm ${photos[i] ? 'py-2' : 'h-36'} ${uploadingPhoto === null ? 'cursor-pointer' : 'opacity-50'}`}>
+                  {!photos[i] && <Camera className="w-7 h-7" />}
+                  <span>{uploadingPhoto === i ? 'Subiendo...' : photos[i] ? 'Cambiar' : 'Añadir foto'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    aria-label={`${photos[i] ? 'Cambiar' : 'Añadir'} foto del Roscón ${i + 1}`}
+                    disabled={uploadingPhoto !== null}
+                    onChange={(e) => { uploadPhoto(i, e.target.files[0]); e.target.value = ''; }}
+                  />
+                </label>
+              </div>
+            ))}
+          </div>
+
+          <label className="flex items-start gap-3 mb-6 p-4 rounded-xl bg-slate-800 border border-slate-700 cursor-pointer">
+            <input type="checkbox" className="mt-1 w-4 h-4" checked={photosVisible} onChange={(e) => togglePhotosVisible(e.target.checked)} />
+            <span>Enseñar las fotos a los invitados al votar
+              <span className="block text-sm text-slate-400">Ojo: con el roscón entero, cada pareja puede reconocer el suyo.</span>
+            </span>
+          </label>
+
+          <button onClick={resetAllVotes} className="w-full text-sm bg-red-900/80 hover:bg-red-700 px-3 py-3 rounded-xl flex items-center justify-center gap-2 font-bold border border-red-500 text-red-100">
+            <Trash2 className="w-4 h-4" /> Borrar todos los votos (para empezar de cero)
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // MODO TELE (ADMIN)
   if (mode === 'results' && tvShow) {
     const group = tvStep > 0 ? tvShow.groups[tvStep - 1] : null;
@@ -665,11 +834,15 @@ const App = () => {
     const isWinner = group?.position === 1;
     const medal = { 1: '🥇', 2: '🥈', 3: '🥉' }[group?.position];
     const revealed = tvShow.groups.slice(0, Math.max(tvStep - 1, 0)).reverse();
+    // Los tamaños van con la altura de la pantalla para que todo quepa en cualquier tele o portátil
+    const tied = group?.roscones.length || 1;
+    const photoSize = tied > 4 ? 'h-[10vh]' : tied > 2 ? 'h-[18vh]' : 'h-[27vh]';
+    const nameSize = tied > 2 ? 'text-[min(3.5vh,7vw)]' : 'text-[min(6vh,8vw)]';
     const nextLabel = tvStep === 0 ? 'EMPEZAR'
         : tvStep === tvShow.groups.length ? 'PREMIO AL ESTILO'
         : tvShow.groups[tvStep]?.position === 1 ? '¡Y EL GANADOR ES...!' : 'SIGUIENTE';
     return (
-      <div className="min-h-screen bg-gradient-to-b from-blue-900 to-black text-white font-serif flex flex-col p-6 overflow-hidden relative">
+      <div className="min-h-screen bg-gradient-to-b from-blue-900 to-black text-white font-serif flex flex-col px-6 py-[2.5vh] relative">
         <style>{`
           @keyframes tv-pop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.05) } 100% { transform: scale(1); opacity: 1 } }
           @keyframes tv-fall { from { transform: translateY(-10vh) rotate(0) } to { transform: translateY(110vh) rotate(720deg) } }
@@ -677,39 +850,38 @@ const App = () => {
           .tv-confetti { position: absolute; top: 0; width: 12px; height: 20px; pointer-events: none; animation: tv-fall linear infinite both }
           @media (prefers-reduced-motion: reduce) { .tv-pop { animation: none } .tv-confetti { display: none } }
         `}</style>
-        {(isWinner || showOutfit) && Array.from({ length: 60 }, (_, i) => (
+        {(isWinner || showOutfit) && <div aria-hidden="true" className="fixed inset-0 overflow-hidden pointer-events-none">{Array.from({ length: 60 }, (_, i) => (
           <span key={i} className="tv-confetti" style={{
             left: `${(i * 37) % 100}%`,
             background: ['#facc15', '#ef4444', '#22c55e', '#3b82f6', '#f472b6'][i % 5],
             animationDuration: `${3 + (i % 7) * 0.5}s`,
             animationDelay: `-${(i * 13) % 50 / 10}s`
           }} />
-        ))}
+        ))}</div>}
 
         <div className="flex justify-between items-center text-blue-200">
           <span className="tracking-widest uppercase font-bold text-yellow-400">Rosconada {EDITION}</span>
           <button onClick={() => setTvShow(null)} className="text-sm opacity-50 hover:opacity-100">Cerrar</button>
         </div>
 
-        <div className="flex-1 flex flex-col items-center justify-center text-center py-6 relative z-10">
+        <div className="flex-1 flex flex-col items-center justify-center text-center py-[1.5vh] relative z-10">
           {tvStep === 0 && (
             <>
-              <div className="text-8xl mb-6">👑</div>
-              <h1 className="text-5xl md:text-7xl font-bold text-yellow-400">El veredicto</h1>
-              <p className="text-2xl text-blue-200 mt-4">{tvShow.groups.reduce((n, g) => n + g.roscones.length, 0)} roscones, un solo trono</p>
+              <div className="text-[16vh] leading-tight">👑</div>
+              <h1 className="text-[min(12vh,14vw)] leading-tight font-bold text-yellow-400">El veredicto</h1>
+              <p className="text-[min(4vh,5vw)] text-blue-200 mt-[2vh]">{tvShow.groups.reduce((n, g) => n + g.roscones.length, 0)} roscones, un solo trono</p>
             </>
           )}
           {group && (
             <div key={group.position} className="tv-pop w-full">
-              <div className="text-7xl md:text-8xl font-black text-yellow-400">{medal} {group.position}.º</div>
-              {group.roscones.length > 1 && <p className="text-2xl text-blue-200 mt-2">¡Empate!</p>}
-              <div className="flex flex-wrap justify-center gap-6 mt-8">
+              <div className="text-[min(11vh,20vw)] leading-none font-black text-yellow-400">{medal} {group.position}.º</div>
+              {group.roscones.length > 1 && <p className="text-[3vh] leading-tight text-blue-200 mt-[1vh]">¡Empate!</p>}
+              <div className="flex flex-wrap justify-center gap-[2vh] mt-[2vh]">
                 {group.roscones.map(r => (
-                  <div key={r.id} className={`rounded-2xl border-2 px-10 py-6 ${isWinner ? 'bg-yellow-500 border-yellow-200 text-black' : 'bg-white/10 border-yellow-500/50'}`}>
-                    {photos[r.id] && <img src={photos[r.id]} alt="" className="h-[30vh] max-w-full mx-auto mb-4 rounded-xl object-cover" />}
-                    <div className="text-4xl md:text-5xl font-bold">{rosconNames[r.id] || `Roscón ${r.id + 1}`}</div>
-                    {rosconNames[r.id] && <div className="text-xl opacity-70 mt-1">Roscón {r.id + 1}</div>}
-                    <div className="text-3xl font-bold mt-3">{formatAverage(r.average)} <span className="text-lg font-normal opacity-70">de {MAX_RATING} · {r.count} {r.count === 1 ? 'voto' : 'votos'}</span></div>
+                  <div key={r.id} className={`rounded-2xl border-2 px-[4vh] py-[2vh] ${isWinner ? 'bg-yellow-500 border-yellow-200 text-black' : 'bg-white/10 border-yellow-500/50'}`}>
+                    {photos[r.id] && <img src={photos[r.id]} alt="" className={`${photoSize} max-w-full mx-auto mb-[1.5vh] rounded-xl object-cover`} />}
+                    <div className={`${nameSize} leading-tight font-bold`}>Roscón {r.id + 1}</div>
+                    <div className="text-[4.5vh] leading-tight font-bold mt-[0.5vh]">{formatAverage(r.average)} <span className="text-[2.5vh] font-normal opacity-70">de {MAX_RATING} · {r.count} {r.count === 1 ? 'voto' : 'votos'}</span></div>
                   </div>
                 ))}
               </div>
@@ -717,25 +889,25 @@ const App = () => {
           )}
           {showOutfit && (
             <div key="outfit" className="tv-pop">
-              <div className="text-8xl mb-4">🧥</div>
-              <h2 className="text-4xl md:text-5xl font-bold text-green-300">Premio al estilo</h2>
-              <div className="text-5xl md:text-7xl font-black mt-6 capitalize">{tvShow.outfits.map(([name]) => name).join(' y ')}</div>
-              <p className="text-2xl text-blue-200 mt-4">{tvShow.outfits[0][1]} {tvShow.outfits[0][1] === 1 ? 'voto' : 'votos'}</p>
+              <div className="text-[16vh] leading-tight">🧥</div>
+              <h2 className="text-[min(7vh,9vw)] leading-tight font-bold text-green-300">Premio al estilo</h2>
+              <div className="text-[min(13vh,14vw)] leading-tight font-black mt-[2vh] capitalize">{tvShow.outfits.map(([name]) => name).join(' y ')}</div>
+              <p className="text-[4vh] text-blue-200 mt-[1vh]">{tvShow.outfits[0][1]} {tvShow.outfits[0][1] === 1 ? 'voto' : 'votos'}</p>
             </div>
           )}
         </div>
 
         {revealed.length > 0 && !showOutfit && (
-          <div className="flex flex-wrap justify-center gap-2 mb-6 text-sm text-blue-200 relative z-10">
+          <div className="flex flex-wrap justify-center gap-x-2 gap-y-1 mb-[1.5vh] text-[max(12px,1.9vh)] leading-tight text-blue-200 relative z-10">
             {revealed.map(g => g.roscones.map(r => (
-              <span key={r.id} className="bg-white/10 rounded-full px-3 py-1">{g.position}.º {rosconNames[r.id] || `Roscón ${r.id + 1}`}</span>
+              <span key={r.id} className="bg-white/10 rounded-full px-3 py-1">{g.position}.º Roscón {r.id + 1}</span>
             )))}
           </div>
         )}
 
-        <div className="flex justify-center gap-4 relative z-10">
-          {tvStep > 0 && <button onClick={() => moveTv(-1)} className="px-5 py-3 rounded-xl border border-white/20 opacity-60 hover:opacity-100">Atrás</button>}
-          {tvStep < tvLastStep && <button onClick={() => moveTv(1)} className="bg-yellow-500 hover:bg-yellow-400 text-black font-bold px-8 py-3 rounded-xl text-xl">{nextLabel}</button>}
+        <div className="flex justify-center gap-4 sticky bottom-[1vh] z-20">
+          {tvStep > 0 && <button onClick={() => moveTv(-1)} className="px-5 py-[1.2vh] rounded-xl border border-white/20 bg-black/60 text-white/70 hover:text-white">Atrás</button>}
+          {tvStep < tvLastStep && <button onClick={() => moveTv(1)} className="bg-yellow-500 hover:bg-yellow-400 text-black font-bold px-8 py-[1.2vh] rounded-xl text-[max(18px,2.8vh)] shadow-lg">{nextLabel}</button>}
         </div>
       </div>
     );
@@ -761,22 +933,13 @@ const App = () => {
                             </button>
                         )}
                         <button 
-                            onClick={() => setShowNameEditor(!showNameEditor)}
-                            className="text-sm bg-blue-700 hover:bg-blue-600 px-3 py-2 rounded flex items-center gap-2 font-bold border border-blue-500"
-                        >
-                            <Tag className="w-4 h-4" /> {showNameEditor ? "Ocultar" : "Nombres y fotos"}
-                        </button>
-                        <button 
                             onClick={exportToCSV}
                             className="text-sm bg-green-700 hover:bg-green-600 px-3 py-2 rounded flex items-center gap-2 font-bold border border-green-500"
                         >
                             <Download className="w-4 h-4" /> CSV
                         </button>
-                        <button 
-                            onClick={resetAllVotes}
-                            className="text-sm bg-red-900/80 hover:bg-red-700 px-3 py-2 rounded flex items-center gap-2 font-bold border border-red-500 text-red-100"
-                        >
-                            <Trash2 className="w-4 h-4" />
+                        <button onClick={() => setMode('photos')} className="text-sm bg-slate-700 px-3 py-2 rounded border border-slate-500 flex items-center gap-2">
+                            <Camera className="w-4 h-4" /> Fotos
                         </button>
                         {isAdminUser && (
                             <button onClick={() => setMode('voting')} className="text-sm bg-slate-700 px-3 py-2 rounded border border-slate-500 flex items-center gap-2">
@@ -786,52 +949,6 @@ const App = () => {
                         <button onClick={logout} className="text-sm bg-slate-700 px-3 py-2 rounded border border-slate-500">Salir</button>
                     </div>
                 </div>
-
-                {/* EDITOR DE NOMBRES (SOLO ADMIN) */}
-                {showNameEditor && (
-                    <div className="bg-slate-800 p-6 rounded-xl border border-blue-500/50 mb-8 animate-in slide-in-from-top-4">
-                        <h2 className="text-lg font-bold text-blue-300 mb-1 flex items-center gap-2"><Edit3 className="w-5 h-5"/> Nombres y fotos</h2>
-                        <p className="text-xs text-slate-400 mb-4">Los nombres solo se ven aquí y en el modo tele. Las fotos las ven todos al votar y se guardan al elegirlas: que no salga la caja ni la marca.</p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                            {rosconNames.map((name, i) => (
-                                <div key={i} className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-slate-400 w-16">Roscón {i+1}</span>
-                                    <input 
-                                        type="text" 
-                                        value={name}
-                                        onChange={(e) => handleRosconNameChange(i, e.target.value)}
-                                        placeholder={`Ej: Mercadona...`}
-                                        className="flex-1 min-w-0 bg-slate-900 border border-slate-600 rounded px-3 py-2 text-sm text-white focus:border-blue-400 outline-none"
-                                    />
-                                    {photoButton(i, 'w-10 h-10')}
-                                    <label className={`shrink-0 p-2 rounded border border-slate-600 bg-slate-700 hover:bg-slate-600 focus-within:border-blue-400 ${uploadingPhoto === null ? 'cursor-pointer' : 'opacity-50'}`}>
-                                        {uploadingPhoto === i ? <span className="text-xs">Subiendo...</span> : <Camera className="w-5 h-5" />}
-                                        <input
-                                            type="file"
-                                            accept="image/*"
-                                            className="sr-only"
-                                            aria-label={`${photos[i] ? 'Cambiar' : 'Añadir'} foto del Roscón ${i + 1}`}
-                                            disabled={uploadingPhoto !== null}
-                                            onChange={(e) => { uploadPhoto(i, e.target.files[0]); e.target.value = ''; }}
-                                        />
-                                    </label>
-                                    {photos[i] && (
-                                        <button type="button" onClick={() => removePhoto(i)} aria-label={`Quitar foto del Roscón ${i + 1}`} className="shrink-0 text-slate-400 hover:text-red-400">
-                                            <Trash2 className="w-4 h-4" />
-                                        </button>
-                                    )}
-                                </div>
-                            ))}
-                        </div>
-                        <button 
-                            onClick={saveRosconNames}
-                            disabled={!namesLoaded}
-                            className="w-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold py-2 rounded transition-colors"
-                        >
-                            {namesLoaded ? 'GUARDAR NOMBRES' : 'CARGANDO...'}
-                        </button>
-                    </div>
-                )}
 
                 {!resultsData ? (
                     <div className="text-center p-10 text-stone-400 border-2 border-dashed border-stone-700 rounded-xl">
@@ -851,12 +968,6 @@ const App = () => {
                                             <div className="flex-grow">
                                                 <div className="font-bold text-lg text-white">
                                                     Roscón {r.id + 1}
-                                                    {/* Mostrar nombre asignado si existe */}
-                                                    {rosconNames[r.id] && (
-                                                        <span className="ml-2 text-yellow-300 font-normal italic text-sm">
-                                                            — {rosconNames[r.id]}
-                                                        </span>
-                                                    )}
                                                 </div>
                                                 <div className="text-xs text-slate-400">{r.count === 0 ? 'Sin votos' : `${r.count} ${r.count === 1 ? 'catador' : 'catadores'}`}{r.fewVotes && <span className="text-amber-400"> · pocos votos</span>}</div>
                                             </div>
@@ -906,7 +1017,35 @@ const App = () => {
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] font-serif pb-32">
-        {photoZoom}
+        {photosVisible && photoZoom}
+        {showIntro && (
+            <div role="dialog" aria-modal="true" aria-labelledby="intro-title" className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+                <div className="bg-[#FDFBF7] rounded-2xl border-4 border-yellow-600 shadow-2xl max-w-md w-full max-h-full flex flex-col">
+                    <div className="p-5 overflow-y-auto text-stone-700 font-sans text-[15px] leading-snug">
+                        <h2 id="intro-title" className="text-2xl font-bold font-serif text-[#8B0000] text-center mb-4">👑 ¿Cómo se juega?</h2>
+                        <ol className="space-y-3 list-decimal pl-5 marker:font-bold marker:text-[#8B0000]">
+                            <li><b>Es una cata a ciegas.</b> Hay {TOTAL_ROSCONES} roscones, cada uno con su número. No sabrás cuál es el tuyo hasta el final. Si crees reconocerlo, ¡no lo digas!</li>
+                            <li>
+                                <b>Pruébalos todos y puntúalos:</b>
+                                <span className="grid grid-cols-5 gap-1 mt-2 text-center">
+                                    {RATING_OPTIONS.map(o => (
+                                        <span key={o.value}><span className="block text-2xl">{o.emoji}</span><span className="block text-[11px] leading-tight">{o.label}</span></span>
+                                    ))}
+                                </span>
+                            </li>
+                            <li><b>Apunta tu opinión</b> si quieres, para acordarte. Quien organiza puede leerla con tu nombre.</li>
+                            <li><b>Vota el mejor atuendo</b> al final de la página.</li>
+                            <li><b>Se guarda solo.</b> Puedes cambiar tus votos hasta el veredicto. Antes de cerrar, mira que ponga "✅ Guardado".</li>
+                            <li><b>En vivo</b> ves cómo va la votación, sin saber qué roscón es cada barra.</li>
+                            <li><b>El veredicto</b> sale al final, en pantalla grande y con la foto de cada roscón. Si el ganador es el tuyo, ¡levántate y dilo!</li>
+                        </ol>
+                    </div>
+                    <div className="p-4 pt-3 border-t border-stone-200">
+                        <button autoFocus onClick={closeIntro} className="w-full bg-[#8B0000] hover:bg-red-900 text-white font-bold py-3 rounded-xl">¡A CATAR!</button>
+                    </div>
+                </div>
+            </div>
+        )}
         <div className="bg-[#8B0000] text-yellow-100 px-4 py-3 shadow-lg sticky top-0 z-20 border-b-4 border-yellow-600">
           <div className="flex justify-between items-center">
             <div className="flex items-center gap-2">
@@ -917,11 +1056,17 @@ const App = () => {
                 <span className="text-xs md:text-sm bg-black/20 px-3 py-1 rounded-full border border-white/10 flex items-center gap-1">
                     🐫 {participantName}
                 </span>
-                {isAdminUser && (
-                    <button onClick={() => { flushVotes(); setMode('results'); }} className="text-xs bg-yellow-500 text-black font-bold px-3 py-1 rounded-full">Panel</button>
-                )}
                 <button onClick={logout} className="text-xs opacity-60 hover:opacity-100">Salir</button>
             </div>
+          </div>
+          <div className="flex gap-2 mt-2 font-sans">
+              <button onClick={() => { flushVotes(); setMode('live'); }} className="flex-1 text-xs bg-yellow-500 text-black font-bold px-3 py-1.5 rounded-full">📊 En vivo</button>
+              {isAdminUser && (
+                <>
+                  <button onClick={() => { flushVotes(); setMode('photos'); }} className="flex-1 text-xs bg-yellow-500 text-black font-bold px-3 py-1.5 rounded-full">Fotos</button>
+                  <button onClick={() => { flushVotes(); setMode('results'); }} className="flex-1 text-xs bg-yellow-500 text-black font-bold px-3 py-1.5 rounded-full">Resultados</button>
+                </>
+              )}
           </div>
           <button
               onClick={() => document.getElementById(`roscon-${pendingRoscones[0]}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
@@ -947,7 +1092,7 @@ const App = () => {
                 <div key={index} id={`roscon-${index}`} className={`bg-white rounded-xl shadow-md border-2 ${score.rating ? 'border-[#E5E5E5]' : 'border-amber-300 border-dashed'} overflow-hidden group hover:border-yellow-400 transition-colors`}>
                     <div className="bg-stone-100 p-3 border-b border-stone-200 flex justify-between items-center">
                         <div className="flex items-center gap-2">
-                            {photoButton(index, 'w-20 h-20')}
+                            {photosVisible && photoButton(index, 'w-20 h-20')}
                             <span className="bg-[#8B0000] text-white text-xs font-bold px-2 py-1 rounded shadow-sm">#{index + 1}</span>
                             <span className="font-bold text-stone-800">Roscón {index + 1}</span>
                         </div>
@@ -1013,12 +1158,18 @@ const App = () => {
 
         <div className="fixed bottom-0 left-0 right-0 bg-white/90 backdrop-blur-lg border-t border-stone-200 p-4 shadow-[0_-5px_20px_rgba(0,0,0,0.1)] z-30">
             <div className="max-w-3xl mx-auto flex gap-3">
+                <button
+                    onClick={() => setShowIntro(true)}
+                    className="border-2 border-[#8B0000] text-[#8B0000] hover:bg-red-50 font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 text-sm"
+                >
+                    <BookOpen className="w-5 h-5" /> Instrucciones
+                </button>
                 <button 
                     onClick={saveVotes}
-                    className="flex-1 bg-[#8B0000] hover:bg-red-900 text-white font-bold py-3 px-6 rounded-xl shadow-lg flex items-center justify-center gap-2 transition-transform active:scale-95"
+                    className="flex-1 bg-[#8B0000] hover:bg-red-900 text-white font-bold py-3 px-4 rounded-xl shadow-lg flex items-center justify-center gap-2 transition-transform active:scale-95"
                 >
                     <Save className="w-5 h-5" /> 
-                    <span>GUARDAR AHORA</span>
+                    <span>GUARDAR</span>
                 </button>
             </div>
             <p role="status" className={`text-center text-xs mt-2 font-sans ${['slow', 'error'].includes(saveStatus) ? 'text-red-700 font-bold' : 'text-stone-500'}`}>
