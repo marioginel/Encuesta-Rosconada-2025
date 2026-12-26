@@ -21,30 +21,42 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+// --- EDICIÓN ---
+// Cada año guarda sus votos en su propia colección, así no se mezclan con los anteriores.
+const EDITION = 2026;
+const VOTES_COLLECTION = `rosconada_${EDITION}_votes`;
+
 // --- CONFIGURACIÓN DE USUARIOS Y CONTRASEÑAS ---
 const AUTHORIZED_USERS = [
-  { name: "Laura", pin: "3294" },
-  { name: "Mario", pin: "3294" },
+  { name: "Kike", pin: "6432" },
+  { name: "Alba", pin: "6432" },
+  { name: "Maroto", pin: "0001" },
+  { name: "Claudia", pin: "0001" },
   { name: "Juanma", pin: "9876" },
   { name: "Maria", pin: "9876" },
   { name: "Porti", pin: "5678" },
   { name: "Angeles", pin: "5678" },
-  { name: "Kike", pin: "6432" },
-  { name: "Alba", pin: "6432" },
+  { name: "Diego", pin: "2881" },
+  { name: "Monica", pin: "2881" },
+  { name: "Domin", pin: "9464" },
+  { name: "Irene", pin: "9464" },
+  { name: "Rafa", pin: "1234" },
+  { name: "Sami", pin: "1234" },
   { name: "Borao", pin: "2244" },
-  { name: "Blasco", pin: "2244" },
-  { name: "Maroto", pin: "0001" },
-  { name: "Claudia", pin: "0001" },
+  { name: "Ines", pin: "2244" },
+  { name: "Blasco", pin: "9318" },
+  { name: "Paula", pin: "9318" },
+  { name: "Civi", pin: "8005" },
+  { name: "Paloma", pin: "8005" },
   { name: "LauraC", pin: "1488" },
   { name: "Edu", pin: "1488" },
   { name: "MC", pin: "1898" },
   { name: "Gonzalo", pin: "1898" },
-  { name: "Rafa", pin: "1234" },
-  { name: "Sami", pin: "1234" }
+  { name: "Guille", pin: "5516" }
 ];
 
-// NUMERO DE ROSCONES (Ahora son 9)
-const TOTAL_ROSCONES = 9;
+// NUMERO DE ROSCONES (uno por pareja + el de Guille)
+const TOTAL_ROSCONES = 13;
 
 const App = () => {
   // Estados Generales
@@ -65,7 +77,7 @@ const App = () => {
   const [rosconNames, setRosconNames] = useState(Array(TOTAL_ROSCONES).fill(''));
   const [showNameEditor, setShowNameEditor] = useState(false);
 
-  // Datos de votación (9 Roscones)
+  // Datos de votación
   const [scores, setScores] = useState(Array(TOTAL_ROSCONES).fill({ rating: null, notes: '' }));
   const [bestOutfit, setBestOutfit] = useState('');
   
@@ -83,7 +95,7 @@ const App = () => {
   useEffect(() => {
     const fetchConfig = async () => {
         try {
-            const docRef = doc(db, 'rosconada_2025_votes', 'ADMIN_CONFIG');
+            const docRef = doc(db, VOTES_COLLECTION, 'ADMIN_CONFIG');
             const docSnap = await getDoc(docRef);
             if (docSnap.exists()) {
                 const data = docSnap.data();
@@ -129,7 +141,7 @@ const App = () => {
 
   const loadUserData = async (name) => {
     try {
-      const docRef = doc(db, 'rosconada_2025_votes', name.toLowerCase());
+      const docRef = doc(db, VOTES_COLLECTION, name.toLowerCase());
       const docSnap = await getDoc(docRef);
 
       if (docSnap.exists()) {
@@ -163,7 +175,7 @@ const App = () => {
   // Guardar nombres de los roscones
   const saveRosconNames = async () => {
     try {
-        await setDoc(doc(db, 'rosconada_2025_votes', 'ADMIN_CONFIG'), {
+        await setDoc(doc(db, VOTES_COLLECTION, 'ADMIN_CONFIG'), {
             rosconNames: rosconNames
         }, { merge: true });
         alert("✅ Nombres de roscones actualizados");
@@ -185,7 +197,7 @@ const App = () => {
     if (!participantName) return;
     
     try {
-      await setDoc(doc(db, 'rosconada_2025_votes', participantName.toLowerCase()), {
+      await setDoc(doc(db, VOTES_COLLECTION, participantName.toLowerCase()), {
         participant: participantName,
         scores: scores,
         bestOutfit: bestOutfit,
@@ -217,7 +229,7 @@ const App = () => {
   // --- RESULTADOS (SUMA DE PUNTOS) ---
   useEffect(() => {
     if (mode === 'results' && user) {
-        const q = query(collection(db, 'rosconada_2025_votes'));
+        const q = query(collection(db, VOTES_COLLECTION));
         const unsubscribe = onSnapshot(q, (snapshot) => {
             const votes = snapshot.docs
                 .map(doc => doc.data())
@@ -268,7 +280,7 @@ const App = () => {
     if (!confirm("Confirmación final: Se borrará todo.")) return;
 
     try {
-        const querySnapshot = await getDocs(collection(db, 'rosconada_2025_votes'));
+        const querySnapshot = await getDocs(collection(db, VOTES_COLLECTION));
         // Borrar todos MENOS la configuración de admin (ADMIN_CONFIG)
         const deletePromises = querySnapshot.docs
             .filter(doc => doc.id !== 'ADMIN_CONFIG')
@@ -306,7 +318,7 @@ const App = () => {
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
     link.setAttribute("href", url);
-    link.setAttribute("download", "Resultados_Rosconada_2025.csv");
+    link.setAttribute("download", `Resultados_Rosconada_${EDITION}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -330,7 +342,7 @@ const App = () => {
              <span className="text-4xl">👑</span>
              <span className="text-4xl">👑</span>
           </div>
-          <h1 className="text-3xl font-bold text-yellow-400 mb-2 tracking-widest uppercase">Rosconada<br/>2025</h1>
+          <h1 className="text-3xl font-bold text-yellow-400 mb-2 tracking-widest uppercase">Rosconada<br/>{EDITION}</h1>
           <p className="text-blue-200 mb-8 text-sm">Edición Reyes & Amigos</p>
           
           <div className="space-y-4">
@@ -555,7 +567,7 @@ const App = () => {
         <div className="bg-[#8B0000] text-yellow-100 px-4 py-3 shadow-lg sticky top-0 z-20 border-b-4 border-yellow-600 flex justify-between items-center">
             <div className="flex items-center gap-2">
                 <Crown className="fill-yellow-500 text-yellow-600 w-6 h-6" />
-                <span className="font-bold tracking-widest text-sm md:text-base">ROSCONADA '25</span>
+                <span className="font-bold tracking-widest text-sm md:text-base">ROSCONADA '{String(EDITION).slice(-2)}</span>
             </div>
             <div className="flex items-center gap-3">
                 <span className="text-xs md:text-sm bg-black/20 px-3 py-1 rounded-full border border-white/10 flex items-center gap-1">
