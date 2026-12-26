@@ -7,13 +7,13 @@ import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, query, delet
 
 // --- TUS CLAVES DE FIREBASE ---
 const firebaseConfig = {
-  apiKey: "AIzaSyBhr91LlpxEF2KUMIUlNCZ_VBqd5EviEjA",
-  authDomain: "encuesta-rosconada-2025.firebaseapp.com",
-  projectId: "encuesta-rosconada-2025",
-  storageBucket: "encuesta-rosconada-2025.firebasestorage.app",
-  messagingSenderId: "245541045856",
-  appId: "1:245541045856:web:feceb8f7cc950cfbbda505",
-  measurementId: "G-7NKLBHSEMP"
+  apiKey: "AIzaSyAU1fVsSTJW9ftprnPgPcWh3XERfBOW4UM",
+  authDomain: "rosconada-26.firebaseapp.com",
+  projectId: "rosconada-26",
+  storageBucket: "rosconada-26.firebasestorage.app",
+  messagingSenderId: "223576223493",
+  appId: "1:223576223493:web:b8b7e6dbbeec2ffdc1516c",
+  measurementId: "G-H7F5EZT6WZ"
 };
 
 // Inicialización de Firebase
