@@ -56,11 +56,11 @@ const AUTHORIZED_USERS = [
   { name: "Gonzalo", pin: "1898" },
   { name: "Bea", pin: "1412" },
   { name: "Pablo", pin: "1412" },
-  { name: "Guille", pin: "5516" }
+  { name: "Guille", pin: "1412" }
 ];
 
-// NUMERO DE ROSCONES (uno por pareja + el de Guille)
-const TOTAL_ROSCONES = 14;
+// NUMERO DE ROSCONES (uno por PIN: Bea, Pablo y Guille comparten)
+const TOTAL_ROSCONES = 13;
 
 // ESCALA DE PUNTUACIÓN (no cambiar con votos ya guardados: cambiarían de significado)
 const RATING_OPTIONS = [
